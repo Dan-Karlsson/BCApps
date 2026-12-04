@@ -4492,6 +4492,71 @@ codeunit 137077 "SCM Supply Planning -IV"
             SurplusReservationEntryDuplicateErr);
     end;
 
+    [Test]
+    [Scope('OnPrem')]
+    procedure PlanningNoDuplicateProdOrderForReleasedOrderWhenReservationCancelled()
+    var
+        Item: Record Item;
+        SalesHeader: Record "Sales Header";
+        SalesLine: Record "Sales Line";
+        RequisitionLine: Record "Requisition Line";
+        RequisitionLine2: Record "Requisition Line";
+        ReservationEntry: Record "Reservation Entry";
+        ReservationEngineMgt: Codeunit "Reservation Engine Mgt.";
+        Qty: Decimal;
+    begin
+        // [FEATURE] [Planning] [Production Order] [Order-to-Order] [Reservation]
+        // [SCENARIO] Planning should have a have a total quantity change of 0 when a released production order that
+        // already covers an Order-to-Order demand when the reservation is cancelled.
+        Initialize();
+        Qty := LibraryRandom.RandIntInRange(5, 10);
+
+        // [GIVEN] Item with Replenishment System = "Prod. Order", Reordering Policy = "Order",
+        // Manufacturing Policy = "Make-to-Order".
+        CreateAndUpdateItem(
+            Item, Item."Replenishment System"::"Prod. Order", Item."Reordering Policy"::Order,
+            Item."Manufacturing Policy"::"Make-to-Order", '');
+
+        // [GIVEN] A sales order for Qty units of the same item
+        LibrarySales.CreateSalesHeader(SalesHeader, SalesHeader."Document Type"::Order, LibrarySales.CreateCustomerNo());
+        LibrarySales.CreateSalesLine(SalesLine, SalesHeader, SalesLine.Type::Item, Item."No.", Qty);
+
+        // [GIVEN] Calculate regenerative plan and carry out the action message to create a released production order.
+        Item.SetRecFilter();
+        LibraryPlanning.CalcRegenPlanForPlanWksh(Item, WorkDate(), CalcDate('<+60D>', WorkDate()));
+        RequisitionLine.SetRange(Type, RequisitionLine.Type::Item);
+        RequisitionLine.SetRange("No.", Item."No.");
+        RequisitionLine.ModifyAll("Accept Action Message", true, true);
+        RequisitionLine.FindFirst();
+        LibraryPlanning.CarryOutPlanWksh(
+         RequisitionLine, Enum::Microsoft.Manufacturing.Document."Planning Create Prod. Order"::Released.AsInteger(), 0, 0, 0, '', '', '', '');
+
+        // [GIVEN] Calculate regenerative plan again to make sure that no requisition lines are generated for the item that could disrupt the test
+        LibraryPlanning.CalcRegenPlanForPlanWksh(Item, WorkDate(), CalcDate('<+60D>', WorkDate()));
+        Assert.RecordIsEmpty(RequisitionLine);
+
+        // [GIVEN] Cancel the reservation between the released production order and the sales order.
+        ReservationEntry.SetRange("Source Type", Database::"Sales Line");
+        ReservationEntry.SetRange("Source Subtype", SalesLine."Document Type");
+        ReservationEntry.SetRange("Source ID", SalesHeader."No.");
+        ReservationEntry.SetRange("Source Ref. No.", SalesLine."Line No.");
+        ReservationEntry.SetRange("Item No.", Item."No.");
+        ReservationEntry.SetRange("Reservation Status", ReservationEntry."Reservation Status"::Reservation);
+        ReservationEntry.FindFirst();
+        ReservationEngineMgt.CancelReservation(ReservationEntry);
+
+        // [WHEN] Calculate regenerative plan again to create new lines because the reservation was cancelled.
+        LibraryPlanning.CalcRegenPlanForPlanWksh(Item, WorkDate(), CalcDate('<+60D>', WorkDate()));
+
+        // [THEN] The total quantity of the requisition lines should be 0 because the released production order already covers the sales order demand.
+        RequisitionLine2.CopyFilters(RequisitionLine);
+        RequisitionLine.SetRange("Action Message", RequisitionLine."Action Message"::New);
+        RequisitionLine.CalcSums(Quantity);
+        RequisitionLine2.SetRange("Action Message", RequisitionLine."Action Message"::Cancel);
+        RequisitionLine2.CalcSums(Quantity);
+        Assert.AreEqual(RequisitionLine.Quantity, RequisitionLine2.Quantity, RequisitionLinesQuantityErr);
+    end;
+
     local procedure Initialize()
     var
         RequisitionLine: Record "Requisition Line";
